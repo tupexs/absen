@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import jsQR from 'jsqr';
 import { 
-  Terminal, Camera, Key, Battery, Activity, ShieldCheck, Copy, ShieldAlert, 
+  Terminal, Camera, Key, Activity, ShieldCheck, Copy, ShieldAlert, 
   CameraOff, Video, X, Phone 
 } from 'lucide-react';
 import { playSound } from '../../App';
@@ -22,6 +22,16 @@ export default function AdminScanner({
     title: 'Ready to Scan',
     desc: 'Arahkan kamera ke QR tiket atau gunakan simulator.'
   });
+
+  // Refs to prevent stale closures in requestAnimationFrame loop
+  const handleCheckInRef = useRef(handleCheckIn);
+  const selectedGateRef = useRef(selectedGate);
+  const participantsRef = useRef(participants);
+
+  // Sync refs on every render
+  handleCheckInRef.current = handleCheckIn;
+  selectedGateRef.current = selectedGate;
+  participantsRef.current = participants;
 
   // Webcam scanning references
   const videoRef = useRef(null);
@@ -138,20 +148,21 @@ export default function AdminScanner({
   };
 
   const triggerLocalCheckIn = async (token) => {
+    const cleanToken = token.trim();
     // Perform standard checkin which updates local state & DB
-    await handleCheckIn(token, selectedGate);
+    await handleCheckInRef.current(cleanToken, selectedGateRef.current);
     
     // Determine the result state by looking at participant list
-    const participant = participants.find(p => p.token === token.trim() || p.phone === token.trim());
+    const participant = participantsRef.current.find(p => p.token === cleanToken || p.phone === cleanToken);
     if (!participant) {
       setScanResult({
         status: 'error',
         title: 'Tiket Tidak Valid',
-        desc: `Token '${token}' tidak terdaftar di database.`
+        desc: `Token '${cleanToken}' tidak terdaftar di database.`
       });
     } else {
-      const isMaleGate = selectedGate.includes("(Laki-laki)");
-      const isFemaleGate = selectedGate.includes("(Perempuan)");
+      const isMaleGate = selectedGateRef.current.includes("(Laki-laki)");
+      const isFemaleGate = selectedGateRef.current.includes("(Perempuan)");
       const isGenderMismatch = participant.gender && (
         (participant.gender === "Laki-laki" && isFemaleGate) || 
         (participant.gender === "Perempuan" && isMaleGate)
@@ -161,25 +172,25 @@ export default function AdminScanner({
         setScanResult({
           status: 'error',
           title: 'Blocked (Salah Pintu)',
-          desc: `Gender Mismatch:\nPeserta (${participant.gender}) tidak boleh masuk lewat ${selectedGate}.`
+          desc: `Gender Mismatch:\nPeserta (${participant.gender}) tidak boleh masuk lewat ${selectedGateRef.current}.`
         });
         return;
       }
 
       const isAlreadyChecked = participant.checked_in || participant.checkInTime !== null;
       if (isAlreadyChecked) {
-        const prevGate = participant.check_in_gate || participant.checkInGate || selectedGate;
+        const prevGate = participant.check_in_gate || participant.checkInGate || selectedGateRef.current;
         const prevTime = participant.check_in_time || participant.checkInTime || "Baru saja";
         setScanResult({
           status: 'duplicate',
-          title: 'Blocked (Duplikat)',
-          desc: `Tiket milik ${participant.name} sudah discan sebelumnya di ${prevGate} pada ${prevTime.includes('T') ? new Date(prevTime).toLocaleTimeString() : prevTime}.`
+          title: 'Sudah Di-scan',
+          desc: `Data sudah masuk.\nTiket milik ${participant.name} sudah discan sebelumnya di ${prevGate} pada ${prevTime.includes('T') ? new Date(prevTime).toLocaleTimeString() : prevTime}.`
         });
       } else {
         setScanResult({
           status: 'success',
           title: isOnline ? 'Check-in Berhasil' : 'Check-in Offline (Disimpan)',
-          desc: `Nama: ${participant.name}\nPintu: ${selectedGate}\nWaktu: ${new Date().toLocaleTimeString()}`
+          desc: `Nama: ${participant.name}\nPintu: ${selectedGateRef.current}\nWaktu: ${new Date().toLocaleTimeString()}`
         });
       }
     }
@@ -289,42 +300,20 @@ export default function AdminScanner({
                   </div>
                 </div>
                 
-                <div className="simulator-device-mockup">
-                  <div className="phone-frame">
-                    <div className="phone-notch"></div>
-                    <div className="phone-screen">
-                      <div className="phone-header">
-                        <span className="phone-time">13:45</span>
-                        <div className="phone-icons">
-                          <span className={`status-indicator-dot ${isOnline ? 'online' : 'offline'}`} style={{ width: '6px', height: '6px', marginRight: '6px' }}></span>
-                          <Battery size={10} />
-                        </div>
-                      </div>
-                      
-                      <div className="phone-app">
-                        <div className="phone-app-header">
-                          <span className="phone-gate-name">{selectedGate}</span>
-                        </div>
-                        
-                        <div className="scanner-viewfinder">
-                          <div className="viewfinder-box animate-pulse-border"></div>
-                          <div className="laser-scanner-line"></div>
-                          <div className="viewfinder-text">Pindai QR Code Tiket</div>
-                        </div>
-                        
-                        <div className={`phone-result-card ${scanResult.status}`} id="phone-scan-result">
-                          <div className="result-status-icon">
-                            {scanResult.status === 'idle' && <Activity size={18} />}
-                            {scanResult.status === 'success' && <ShieldCheck size={18} />}
-                            {scanResult.status === 'duplicate' && <Copy size={18} />}
-                            {scanResult.status === 'error' && <ShieldAlert size={18} />}
-                          </div>
-                          <div className="result-details">
-                            <h4>{scanResult.title}</h4>
-                            <p style={{ whiteSpace: 'pre-line' }}>{scanResult.desc}</p>
-                          </div>
-                        </div>
-                      </div>
+                <div className="simulator-result-panel">
+                  <h4>Hasil Scan Simulator</h4>
+                  <p className="subtext" style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '16px' }}>Status dan data check-in dari scan terakhir.</p>
+                  
+                  <div className={`phone-result-card ${scanResult.status}`} id="phone-scan-result" style={{ margin: 0, width: '100%' }}>
+                    <div className="result-status-icon">
+                      {scanResult.status === 'idle' && <Activity size={18} />}
+                      {scanResult.status === 'success' && <ShieldCheck size={18} />}
+                      {scanResult.status === 'duplicate' && <Copy size={18} />}
+                      {scanResult.status === 'error' && <ShieldAlert size={18} />}
+                    </div>
+                    <div className="result-details">
+                      <h4>{scanResult.title}</h4>
+                      <p style={{ whiteSpace: 'pre-line' }}>{scanResult.desc}</p>
                     </div>
                   </div>
                 </div>

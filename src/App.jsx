@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { CheckCircle, AlertTriangle, AlertCircle, Info, X } from 'lucide-react';
-import LandingScreen from './components/LandingScreen';
 import UserApp from './components/UserApp';
 import AdminApp from './components/AdminApp';
 
@@ -51,7 +50,18 @@ export const playSound = (type, soundEnabled) => {
 let supabaseInstance = null;
 
 export default function App() {
-  const [role, setRole] = useState('landing'); // 'landing', 'user', 'admin'
+  const [role, setRole] = useState(() => {
+    return window.location.pathname === '/admin' ? 'admin' : 'user';
+  });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setRole(window.location.pathname === '/admin' ? 'admin' : 'user');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const [supabase, setSupabase] = useState(null);
   const [supabaseConfig, setSupabaseConfig] = useState({ url: '', key: '' });
   
@@ -165,8 +175,13 @@ export default function App() {
       if (key && key !== "PASTE_YOUR_SUPABASE_ANON_KEY_HERE") {
         try {
           if (!supabaseInstance) {
-            supabaseInstance = createClient(url, key);
-            console.log("Supabase Client initialized successfully.");
+            supabaseInstance = createClient(url, key, {
+              auth: {
+                storage: window.sessionStorage,
+                persistSession: true
+              }
+            });
+            console.log("Supabase Client initialized successfully with sessionStorage.");
           }
           setSupabase(supabaseInstance);
           setSupabaseConfig({ url, key });
@@ -204,7 +219,9 @@ export default function App() {
               check_in_time: profile.check_in_time,
               check_in_gate: profile.check_in_gate
             });
-            setRole('user');
+            if (window.location.pathname !== '/admin') {
+              setRole('user');
+            }
           }
         }
       } catch (err) {
@@ -276,6 +293,8 @@ export default function App() {
         check_in_gate: p.check_in_gate,
         checkInGate: p.check_in_gate
       })));
+      console.log("Supabase fetch database data success. Profiles count:", profiles.length, profiles);
+      showToast("Data Diselaraskan", `Berhasil memuat ${profiles.length} data peserta dari database.`, "success");
 
       const { data: logs, error: errLogs } = await supabase
         .from('check_in_logs')
@@ -317,40 +336,82 @@ export default function App() {
       logsChannel = supabase.channel('schema-db-logs')
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'check_in_logs' }, payload => {
           const newLog = payload.new;
-          setCheckInLogs(prev => [
-            {
-              id: newLog.id,
-              time: new Date(newLog.created_at).toLocaleString("id-ID"),
-              name: newLog.participant_name,
-              token: newLog.ticket_token,
-              gate: newLog.gate,
-              status: newLog.status,
-              details: newLog.details
-            },
-            ...prev
-          ]);
-          showToast("Scan Masuk Baru", `${newLog.participant_name} masuk melalui ${newLog.gate}.`, "success");
+          let isDuplicate = false;
+          setCheckInLogs(prev => {
+            const exists = prev.some(l => l.token === newLog.ticket_token && l.status === newLog.status);
+            if (exists) {
+              isDuplicate = true;
+              return prev.map(l => l.token === newLog.ticket_token && l.status === newLog.status ? { ...l, id: newLog.id } : l);
+            }
+            return [
+              {
+                id: newLog.id,
+                time: new Date(newLog.created_at).toLocaleString("id-ID"),
+                name: newLog.participant_name,
+                token: newLog.ticket_token,
+                gate: newLog.gate,
+                status: newLog.status,
+                details: newLog.details
+              },
+              ...prev
+            ];
+          });
+          if (!isDuplicate) {
+            showToast("Scan Masuk Baru", `${newLog.participant_name} masuk melalui ${newLog.gate}.`, "success");
+          }
         })
         .subscribe();
 
-      // Subscribe to profiles updates
+      // Subscribe to profiles updates, inserts, and deletes
       profilesChannel = supabase.channel('schema-db-profiles')
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, payload => {
-          const updatedProfile = payload.new;
-          setParticipants(prev => prev.map(p => {
-            if (p.id === updatedProfile.id) {
-              return {
-                ...p,
-                checked_in: updatedProfile.checked_in,
-                checkedIn: updatedProfile.checked_in,
-                check_in_time: updatedProfile.check_in_time,
-                checkInTime: updatedProfile.check_in_time,
-                check_in_gate: updatedProfile.check_in_gate,
-                checkInGate: updatedProfile.check_in_gate
-              };
-            }
-            return p;
-          }));
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, payload => {
+          if (payload.eventType === 'INSERT') {
+            const newProfile = payload.new;
+            setParticipants(prev => {
+              if (prev.some(p => p.id === newProfile.id)) return prev;
+              return [
+                ...prev,
+                {
+                  id: newProfile.id,
+                  name: newProfile.name,
+                  email: newProfile.email,
+                  token: newProfile.ticket_token,
+                  phone: newProfile.phone,
+                  gender: newProfile.gender,
+                  checked_in: newProfile.checked_in,
+                  checkedIn: newProfile.checked_in,
+                  check_in_time: newProfile.check_in_time,
+                  checkInTime: newProfile.check_in_time,
+                  check_in_gate: newProfile.check_in_gate,
+                  checkInGate: newProfile.check_in_gate
+                }
+              ];
+            });
+          } else if (payload.eventType === 'UPDATE') {
+            const updatedProfile = payload.new;
+            setParticipants(prev => prev.map(p => {
+              if (p.id === updatedProfile.id) {
+                return {
+                  ...p,
+                  name: updatedProfile.name,
+                  email: updatedProfile.email,
+                  token: updatedProfile.ticket_token,
+                  phone: updatedProfile.phone,
+                  gender: updatedProfile.gender,
+                  checked_in: updatedProfile.checked_in,
+                  checkedIn: updatedProfile.checked_in,
+                  check_in_time: updatedProfile.check_in_time,
+                  checkInTime: updatedProfile.check_in_time,
+                  check_in_gate: updatedProfile.check_in_gate,
+                  checkInGate: updatedProfile.check_in_gate
+                };
+              }
+              return p;
+            }));
+          } else if (payload.eventType === 'DELETE') {
+            const deletedProfile = payload.old;
+            setParticipants(prev => prev.filter(p => p.id !== deletedProfile.id));
+          }
         })
         .subscribe();
     } else if (role === 'user' && currentUser) {
@@ -416,14 +477,7 @@ export default function App() {
               .single();
             
             if (profile && profile.checked_in) {
-              // Sync conflict
-              await supabase.from('check_in_logs').insert([{
-                participant_name: item.name,
-                ticket_token: item.token,
-                gate: item.gate,
-                status: "DUPLICATE",
-                details: `SYNC CONFLICT: Tiket ganda disinkronkan dari offline.`
-              }]);
+              // Sync conflict - do not insert duplicate log row
               syncedConflictCount++;
             } else {
               // Sync check-in
@@ -475,7 +529,6 @@ export default function App() {
 
   return (
     <>
-      {role === 'landing' && <LandingScreen onSelectRole={setRole} />}
       {role === 'user' && (
         <UserApp 
           supabase={supabase} 
@@ -484,7 +537,6 @@ export default function App() {
           supabaseUser={supabaseUser}
           setSupabaseUser={setSupabaseUser}
           showToast={showToast}
-          onBackToLanding={() => setRole('landing')}
         />
       )}
       {role === 'admin' && (
@@ -507,7 +559,10 @@ export default function App() {
           setGatesList={setGatesList}
           showToast={showToast}
           fetchDatabaseData={fetchDatabaseData}
-          onLogoutAdmin={() => setRole('landing')}
+          onLogoutAdmin={() => {
+            window.history.pushState({}, '', '/');
+            setRole('user');
+          }}
         />
       )}
 
